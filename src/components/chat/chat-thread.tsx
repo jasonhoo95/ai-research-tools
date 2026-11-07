@@ -203,6 +203,11 @@ export function ChatThread({
   const [pending, setPending] = React.useState(false)
   /** What the pending answer is doing, e.g. reading links. */
   const [pendingLabel, setPendingLabel] = React.useState<string | undefined>()
+  /** The answer so far while it streams in; null when not streaming. */
+  const [streamingText, setStreamingText] = React.useState<string | null>(null)
+  const streamFrameRef = React.useRef<number | null>(null)
+  const latestStreamTextRef = React.useRef("")
+  const streamAbortRef = React.useRef<AbortController | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [notFound, setNotFound] = React.useState(false)
@@ -591,6 +596,31 @@ export function ChatThread({
     // sentinel is still visible (e.g. a short first page).
   }, [hasMoreBefore, hasMoreAfter, loadOlder, loadNewer, messages, loading])
 
+  // Stop a streaming answer when leaving the chat.
+  React.useEffect(
+    () => () => {
+      streamAbortRef.current?.abort()
+      if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current)
+    },
+    [],
+  )
+
+  /**
+   * Show the streamed answer so far, at most once per frame, and keep the
+   * view pinned to the bottom unless the user has scrolled up to read.
+   */
+  const showStreamedText = (text: string) => {
+    latestStreamTextRef.current = text
+    if (streamFrameRef.current !== null) return
+    streamFrameRef.current = requestAnimationFrame(() => {
+      streamFrameRef.current = null
+      const el = scrollRef.current
+      const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120
+      setStreamingText(latestStreamTextRef.current)
+      if (nearBottom) setScrollTarget({ kind: "bottom", smooth: false })
+    })
+  }
+
   const handleScroll = () => {
     const el = scrollRef.current
     if (!el) return
@@ -687,7 +717,11 @@ export function ChatThread({
             chatId,
             messageId: savedUser.id,
           })
-          : await chatClient.ask({ message: questionForGemini, history, chatId })
+          : await chatClient.askStream(
+            { message: questionForGemini, history, chatId },
+            showStreamedText,
+            (streamAbortRef.current = new AbortController()).signal,
+          )
       }
       // Answers still arrive when indexing fails; follow-ups just can't
       // search those files.
@@ -734,6 +768,8 @@ export function ChatThread({
       setScrollTarget({ kind: "bottom", smooth: true })
       afterCursorRef.current = null
     } catch (err) {
+      // Left the chat mid-answer: nothing to report.
+      if (err instanceof DOMException && err.name === "AbortError") return
       const msg =
         err instanceof ApiError
           ? err.message
@@ -742,6 +778,14 @@ export function ChatThread({
             : "Something went wrong"
       setError(msg)
     } finally {
+      // The saved answer (added above) replaces the streamed one in the same
+      // render, so nothing flickers.
+      streamAbortRef.current = null
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current)
+        streamFrameRef.current = null
+      }
+      setStreamingText(null)
       setPending(false)
     }
   }
@@ -1123,7 +1167,11 @@ export function ChatThread({
                 </div>
               )}
               <div ref={bottomSentinelRef} aria-hidden className="h-px" />
-              {pending && (
+              {pending && streamingText ? (
+                <MessageBubble
+                  message={{ id: "streaming", role: "assistant", content: streamingText }}
+                />
+              ) : pending && (
                 <MessageBubble
                   message={{ id: "typing", role: "assistant", content: "" }}
                   typing
