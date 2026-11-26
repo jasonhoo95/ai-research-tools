@@ -18,6 +18,11 @@ export interface ChatRequestBody {
 	chatId?: string;
 	/** Only search these files of the chat (e.g. the open document). */
 	fileIds?: string[];
+	/**
+	 * Requesty model for this message, e.g. "vertex/gemini-3.6-flash" or
+	 * "anthropic/claude-sonnet-5-5". Omit to use the backend default.
+	 */
+	model?: string;
 }
 
 /** A passage from an uploaded file that an answer used. */
